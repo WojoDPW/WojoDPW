@@ -29,9 +29,8 @@ to their own team.
 
 ## Demo mode
 
-Until `js/firebase-config.js` is filled in, the app runs with made-up players
-saved only in the browser, and a "View as" menu for trying each role. After that,
-add `?demo` to the address to get the demo back.
+Add `?demo` to the address to try the app with made-up players, saved only in that
+browser, and a "View as" menu for each role.
 
 ## Setup
 

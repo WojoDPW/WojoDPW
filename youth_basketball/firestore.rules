@@ -1,0 +1,100 @@
+rules_version = '2';
+
+// Every permission in the app is enforced here. The page also hides buttons
+// people can't use, but that is only for tidiness: these rules are the lock.
+//
+//   admin   everything, including teams and who has access
+//   coach   edits rosters
+//   family  view only (players and parents)
+//
+// Someone has access when a document exists at access/{their email} AND they
+// have verified that they own that email address.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function verified() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+    function myEmail() {
+      return request.auth.token.email.lower();
+    }
+    // Errors (and so denies) when the person isn't on the access list.
+    function myAccess() {
+      return get(/databases/$(database)/documents/access/$(myEmail())).data;
+    }
+    function isMember() {
+      return verified() && myAccess().role in ['admin', 'coach', 'family'];
+    }
+    function isAdmin() {
+      return verified() && myAccess().role == 'admin';
+    }
+    function isStaff() {
+      return verified() && myAccess().role in ['admin', 'coach'];
+    }
+
+    // 'all' (the default): everyone sees both teams.
+    // 'own': coaches and families see only the teams listed on their access.
+    function everyoneSeesAllTeams() {
+      return !exists(/databases/$(database)/documents/settings/app) ||
+        get(/databases/$(database)/documents/settings/app).data.teamVisibility == 'all';
+    }
+    function canSeeTeam(teamId) {
+      return isMember() &&
+        (myAccess().role == 'admin' || everyoneSeesAllTeams() || teamId in myAccess().teamIds);
+    }
+
+    function validAccess(d) {
+      return d.keys().hasOnly(['name', 'role', 'teamIds', 'updatedAt']) &&
+        d.name is string && d.name.size() <= 80 &&
+        d.role in ['admin', 'coach', 'family'] &&
+        d.teamIds is list && d.teamIds.size() <= 10;
+    }
+    function validTeam(d) {
+      return d.keys().hasOnly(['name', 'color', 'order', 'updatedAt']) &&
+        d.name is string && d.name.size() > 0 && d.name.size() <= 40 &&
+        d.color is string && d.color.matches('^#[0-9a-f]{6}$') &&
+        d.order is number;
+    }
+    function validPlayer(d) {
+      return d.keys().hasOnly(['firstName', 'lastName', 'number', 'positions', 'active', 'updatedAt']) &&
+        d.firstName is string && d.firstName.size() > 0 && d.firstName.size() <= 40 &&
+        d.lastName is string && d.lastName.size() <= 40 &&
+        d.number is string && d.number.matches('^[0-9]{0,2}$') &&
+        d.positions is list && d.positions.hasOnly(['PG', 'SG', 'SF', 'PF', 'C']) &&
+        d.active is bool;
+    }
+
+    match /access/{email} {
+      allow get: if verified() && (email == myEmail() || isAdmin());
+      allow list: if isAdmin();
+      // An admin can't remove or demote themselves, so the app always has one.
+      allow create, update: if isAdmin() && email == email.lower() &&
+        validAccess(request.resource.data) &&
+        (email != myEmail() || request.resource.data.role == 'admin');
+      allow delete: if isAdmin() && email != myEmail();
+    }
+
+    match /settings/app {
+      allow read: if isMember();
+      allow create, update: if isAdmin() &&
+        request.resource.data.keys().hasOnly(['teamVisibility', 'updatedAt']) &&
+        request.resource.data.teamVisibility in ['all', 'own'];
+    }
+
+    // Team names are visible to every member; what's inside a team follows
+    // canSeeTeam(). Plays, games, stats and lessons belong under here too.
+    match /teams/{teamId} {
+      allow read: if isMember();
+      allow create, update: if isAdmin() && validTeam(request.resource.data);
+
+      match /players/{playerId} {
+        allow read: if canSeeTeam(teamId);
+        allow create, update: if isStaff() && canSeeTeam(teamId) &&
+          validPlayer(request.resource.data);
+        allow delete: if isStaff() && canSeeTeam(teamId);
+      }
+    }
+
+    // Anything not matched above is denied.
+  }
+}
